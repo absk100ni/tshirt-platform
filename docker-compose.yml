@@ -1,0 +1,141 @@
+version: "3.9"
+
+services:
+  # MongoDB
+  mongodb:
+    image: mongo:7
+    container_name: tshirt-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password123
+      MONGO_INITDB_DATABASE: tshirt_platform
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - tshirt-network
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: tshirt-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - tshirt-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Go Backend API
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tshirt-api
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - MONGO_URI=mongodb://admin:password123@mongodb:27017/tshirt_platform?authSource=admin
+      - MONGO_DB=tshirt_platform
+      - REDIS_ADDR=redis:6379
+      - JWT_SECRET=your-super-secret-jwt-key-change-in-production
+      - AI_SERVICE_URL=http://ai-service:8000
+      - S3_BUCKET=tshirt-designs
+      - S3_REGION=ap-south-1
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
+      - OTP_SERVICE=mock
+      - ENVIRONMENT=development
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - tshirt-network
+    restart: unless-stopped
+
+  # Go Worker (same binary, different mode)
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tshirt-worker
+    command: ["./api", "-mode=worker"]
+    environment:
+      - MONGO_URI=mongodb://admin:password123@mongodb:27017/tshirt_platform?authSource=admin
+      - MONGO_DB=tshirt_platform
+      - REDIS_ADDR=redis:6379
+      - AI_SERVICE_URL=http://ai-service:8000
+      - S3_BUCKET=tshirt-designs
+      - S3_REGION=ap-south-1
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - ENVIRONMENT=development
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - tshirt-network
+    restart: unless-stopped
+
+  # Python AI Service
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: tshirt-ai-service
+    ports:
+      - "8000:8000"
+    environment:
+      - STORAGE_TYPE=local
+      - LOCAL_STORAGE_PATH=/app/storage
+      - S3_BUCKET=tshirt-designs
+      - S3_REGION=ap-south-1
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+    volumes:
+      - ai_storage:/app/storage
+    networks:
+      - tshirt-network
+    restart: unless-stopped
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: tshirt-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+    networks:
+      - tshirt-network
+    restart: unless-stopped
+
+volumes:
+  mongodb_data:
+  redis_data:
+  ai_storage:
+
+networks:
+  tshirt-network:
+    driver: bridge
